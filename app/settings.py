@@ -8,6 +8,8 @@ USER_HOME = os.path.expanduser("~")
 STATIC_DIR = os.path.join(os.path.dirname(__file__), 'ui')
 DB_STORE_DIR = os.path.join(USER_HOME, 'AppData', 'Roaming', 'GraceTek', 'DB')
 LOG_STORE_DIR = os.path.join(USER_HOME, 'AppData', 'Roaming', 'GraceTek', 'Log')
+# 冠字号码图像落盘目录：图像不再存入数据库（避免库体积膨胀到 GB 级拖慢所有查询）
+IMAGE_STORE_DIR = os.path.join(USER_HOME, 'AppData', 'Roaming', 'GraceTek', 'Images')
 
 
 # 定义所有配置数据
@@ -28,7 +30,8 @@ class Settings:
     class CORS_MIDDLEWARE:
         ALLOW_METHODS: List[str] = ["*"]
         ALLOW_HEADERS: List[str] = ["*"]
-        ALLOW_ORIGINS: List[str] = ["*", ""]
+        # 生产环境前后端同源无需CORS，仅放行前端dev server用于联调，不再使用"*"
+        ALLOW_ORIGINS: List[str] = ["http://127.0.0.1:8001", "http://localhost:8001"]
         ALLOW_CREDENTIALS: bool = True
 
     class LOGGING:

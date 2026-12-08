@@ -11,9 +11,9 @@ from app.cores.money import getMoneyPages, deleteMoney, deleteAllMoney, searchMo
 router = APIRouter()
 
 
-@router.post('/search',status_code=200, description='搜索点钞记录')
+@router.post('/search',status_code=200, description='搜索点钞记录（服务端分页）')
 def search(data: SearchSchema, db: Session = Depends(get_rdbms)):
-    return searchMoney(data, db)
+    return searchMoney(data, data.skip, data.limit, db)
 
 
 @router.get('/pages', status_code=200, description='分页获取所有点钞记录')
@@ -21,6 +21,7 @@ def pages(skip: int = Query(0, ge=0), limit: int = Query(10, gt=0), db: Session 
     return getMoneyPages(skip, limit, db)
 
 
+# 注意：/delete/all 必须注册在 /delete/{id} 之前，否则会被解析为 id="all"
 @router.delete('/delete/all', status_code=200, description='删除所有点钞记录')
 def delete_all_money(db: Session = Depends(get_rdbms)):
     return deleteAllMoney(db)
