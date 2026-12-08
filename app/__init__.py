@@ -9,7 +9,7 @@ from loguru import logger
 # 导入自定义库
 # from app.apis import router
 from app.models import Config
-from app.middlewares import add_cors_middleware
+from app.middlewares import add_cors_middleware, add_auth_middleware
 from app.settings import Settings, load_app_settings, DB_STORE_DIR, LOG_STORE_DIR
 from app.extensions import generate_tables, SessionLocal
 
@@ -46,6 +46,7 @@ def register_router(app: FastAPI, sett: Settings):
 
 def register_middlewares(app: FastAPI, sett: Settings):
     add_cors_middleware(app, sett)
+    add_auth_middleware(app)
 
 
 def init_setting():
