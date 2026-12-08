@@ -17,6 +17,7 @@ from app.services.serial.serial_model import SerialParameters
 from app.cores.banknote_model import BanknoteInfo, TImageSNo
 from app.services.image.image_saver import add_bmp_headers, save_image_file
 from app.models import Result
+from app.extensions import SessionLocal
 
 # 定义全局变量
 # 线程间队列：串口接收线程生产，websocket推送协程消费。
@@ -29,11 +30,6 @@ HEADER = b'\xAE\xAE\xAE\xAE'
 END_FLAG = b'\xBE\xBE\xBE\xBE'
 MSG_LENGTH = 1650
 FRAME_LENGTH = 4 + 2 + MSG_LENGTH
-
-# 批量入库参数：攒满 BATCH_SIZE 条或距上次提交超过 BATCH_INTERVAL 秒就 commit，
-# 避免每条一次 fsync（默认 synchronous 下机械硬盘 ~50 次/秒，容易跟不上写入速率）。
-BATCH_SIZE = 50
-BATCH_INTERVAL = 0.5
 
 recv_data_count = 0
 push_data_count = 0
@@ -49,17 +45,15 @@ class SerialController:
         3. 接收数据：缓冲+滑动帧同步，拆包/粘包/噪声均不会导致丢帧或错位
         4. 先入库再推送，入库失败回滚，避免后续记录连续失败
     '''
-    def __init__(self, db: Session, data_source: str = 'real'):
-        self.db = db
+    def __init__(self, db: Session = None, data_source: str = 'real'):
+        # 接收线程自己建独立 Session，不与 WebSocket 请求共享，避免跨线程冲突
+        self.db = SessionLocal()
         self.serial_communication = SerialCommunication()
         self.data_source = data_source  # real代表真实数据，test代表从文件读取的测试数据
         self.money_info = None
         self.message = {}
         self._running = False
         self._buffer = bytearray()
-        # 批量入库状态
-        self._pending = 0
-        self._last_commit_ts = time.monotonic()
         # 暂存当前帧的 BMP 原始字节，供 save_data 落盘
         self._bmp_bytes = b''
 
@@ -108,10 +102,13 @@ class SerialController:
             self.push_error(msg, "error")
         finally:
             self._running = False
-            # 停收时把最后未满一批的记录落盘，避免丢失尾部数据
-            self._flush()
             if self.serial_communication.is_connected():
                 self.serial_communication.close_connection()
+            # 关闭接收线程自己的独立 Session
+            try:
+                self.db.close()
+            except Exception:
+                pass
             logger.info("recv and save data stopped")
 
     # 从缓冲区提取完整帧体（生成器）
@@ -231,6 +228,7 @@ class SerialController:
                     "machine_number": ''.join(chr(c) for c in self.money_info.machine_number),
                     "reserve1": f"{self.money_info.reserve1}",
                     'image_data': image_b64,
+                    'image_src': f"data:image/bmp;base64,{image_b64}",
                     'currency_name': self.money_info.parsed_currency,
                     'create_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                 }
@@ -240,7 +238,7 @@ class SerialController:
             logger.error(f"build message failed: {str(e)}")
             return False
 
-    # 数据入库（图像落盘，数据库只存文件名；批量 commit）
+    # 数据入库（图像落盘，数据库只存文件名；单条立即 commit）
     def save_data(self) -> bool:
         try:
             # 图像写文件，失败不阻塞主流程（image_path 留空，历史页该条无图）
@@ -268,10 +266,8 @@ class SerialController:
                 currency_name=self.message['data']['currency_name'],
             )
             self.db.add(item_data)
-            self._pending += 1
-            # 攒满一批或距上次提交超时，则落盘
-            if self._pending >= BATCH_SIZE or (time.monotonic() - self._last_commit_ts) >= BATCH_INTERVAL:
-                self._flush()
+            self.db.commit()
+            logger.info(f"db commit ok, sno={self.message['data']['sno'][:8]}")
             return True
         except Exception as e:
             # 必须回滚：否则Session进入pending-rollback状态，后续所有记录都会入库失败
@@ -279,30 +275,9 @@ class SerialController:
                 self.db.rollback()
             except Exception:
                 pass
-            self._pending = 0
             error_msg = f"save data failed: {str(e)}"
             logger.error(error_msg)
             self.push_error(error_msg)
-            return False
-
-    # 提交当前批次（仅由接收线程调用，避免跨线程操作同一 Session）
-    def _flush(self) -> bool:
-        if self._pending <= 0:
-            return True
-        try:
-            self.db.commit()
-            logger.info(f"batch commit ok, {self._pending} records saved")
-            self._pending = 0
-            self._last_commit_ts = time.monotonic()
-            return True
-        except Exception as e:
-            try:
-                self.db.rollback()
-            except Exception:
-                pass
-            self._pending = 0
-            logger.error(f"batch commit failed: {str(e)}")
-            self.push_error(f"batch commit failed: {str(e)}")
             return False
 
     # 推送错误提示信息

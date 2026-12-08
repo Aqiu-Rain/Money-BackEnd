@@ -68,8 +68,8 @@ async def send_serial_data(websocket: WebSocket):
 
 # 定义task：处理前端请求
 async def handle_client_request(websocket: WebSocket, db: Session):
-    # 创建串口控制器
-    serial_ctrl = SerialController(db)
+    # 创建串口控制器（接收线程自己建独立 Session，不共享 WebSocket 的 db）
+    serial_ctrl = SerialController()
     recv_thread = None
     try:
         logger.debug("entry handle client request")
