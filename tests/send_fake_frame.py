@@ -95,6 +95,8 @@ def main():
     parser.add_argument('--baudrate', type=int, default=384000)
     parser.add_argument('--corrupt-every', type=int, default=0, help='每隔N帧制造一次错位(0=不制造)')
     parser.add_argument('--corrupt-bytes', type=int, default=2, help='错位时丢几个字节')
+    parser.add_argument('--interval', type=int, default=200, help='每帧发送间隔(毫秒)，压力测试可设0')
+    parser.add_argument('--quiet', action='store_true', help='静默模式，只输出汇总')
     args = parser.parse_args()
 
     ser = serial.Serial(
@@ -107,7 +109,7 @@ def main():
         write_timeout=3,  # write 最多等 3 秒，防止永久阻塞不响应 Ctrl+C
     )
 
-    print(f"已打开 {args.port}, 波特率 {args.baudrate}, 准备发 {args.count} 帧", flush=True)
+    print(f"已打开 {args.port}, 波特率 {args.baudrate}, 准备发 {args.count} 帧, 间隔 {args.interval}ms", flush=True)
 
     try:
         for i in range(args.count):
@@ -117,20 +119,24 @@ def main():
             corrupt = (args.corrupt_every > 0 and (i + 1) % args.corrupt_every == 0)
 
             if corrupt:
-                # 先往串口写几个乱字节，后端 recv_header 会读到它们（不是 AEAEAEAE）
-                # 触发包头校验失败 -> clean_data() 清空缓冲 -> resync 重新对齐
                 garbage = bytes([random.randint(0, 255) for _ in range(args.corrupt_bytes)])
                 ser.write(garbage)
                 ser.flush()
-                print(f"帧 {i+1}: 先发了 {args.corrupt_bytes} 字节乱码(制造错位)", flush=True)
-                time.sleep(0.1)
+                if not args.quiet:
+                    print(f"帧 {i+1}: 先发了 {args.corrupt_bytes} 字节乱码(制造错位)", flush=True)
+                time.sleep(0.05)
 
             ser.write(frame)
             ser.flush()
-            print(f"帧 {i+1}: 已发(正常)", flush=True)
-            time.sleep(0.2)
+            if not args.quiet:
+                print(f"帧 {i+1}: 已发(正常)", flush=True)
+            elif (i + 1) % 100 == 0:
+                print(f"已发 {i+1}/{args.count} 帧", flush=True)
 
-        print(f"\n全部发完，共 {args.count} 帧")
+            if args.interval > 0:
+                time.sleep(args.interval / 1000)
+
+        print(f"\n全部发完，共 {args.count} 帧", flush=True)
     finally:
         ser.close()
         print("串口已关闭")

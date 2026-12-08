@@ -212,7 +212,7 @@ class SerialController:
             sno_temp = re.sub(r'[^a-zA-Z0-9]', ' ', sno_temp)
             # 原始像素补BMP头：一份落盘存文件，一份base64随WS推给实时页（本地WS，量小可接受）
             self._bmp_bytes = add_bmp_headers(self.money_info.image_sno.sno)
-            image_src = "data:image/bmp;base64," + base64.b64encode(self._bmp_bytes).decode()
+            image_b64 = base64.b64encode(self._bmp_bytes).decode()
 
             self.message = {
                 "type": "serial_data",
@@ -229,7 +229,7 @@ class SerialController:
                     "sno": sno_temp,
                     "machine_number": ''.join(chr(c) for c in self.money_info.machine_number),
                     "reserve1": f"{self.money_info.reserve1}",
-                    'image_src': image_src,
+                    'image_data': image_b64,
                     'currency_name': self.money_info.parsed_currency,
                     'create_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                 }
