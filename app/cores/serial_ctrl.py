@@ -21,7 +21,8 @@ from app.models import Result
 # 定义全局变量
 # 线程间队列：串口接收线程生产，websocket推送协程消费。
 # 有界 deque：满了自动丢最旧，实时页只看最新若干条，绝不让队列无限堆积撑爆内存。
-message_queue = deque(maxlen=200)
+# maxlen 设大：压力测试时入库快、前端消费慢，太小会导致入库了但前端没收到
+message_queue = deque(maxlen=1000)
 
 # 定义常量（帧结构：包头4 + 长度2 + 模式标志2 + 纸币信息1644 + 结束标志4）
 HEADER = b'\xAE\xAE\xAE\xAE'
