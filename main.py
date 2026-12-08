@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 # 导入自定义库
 from app import create_app
-from app.settings import STATIC_DIR
+from app.settings import STATIC_DIR, IMAGE_STORE_DIR
 from app.utils.auth import ACCESS_TOKEN, COOKIE_NAME
 
 
@@ -32,6 +32,7 @@ def index(token: str = None):
 
 
 # 注意：/路由必须先于静态目录挂载注册，否则会被Mount("/")抢先匹配
+app.mount("/images", StaticFiles(directory=IMAGE_STORE_DIR), name="images")
 app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, 'assets')), name="assets")
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="ui")
 

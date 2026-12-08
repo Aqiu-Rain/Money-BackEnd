@@ -10,7 +10,7 @@ from loguru import logger
 # from app.apis import router
 from app.models import Config
 from app.middlewares import add_cors_middleware, add_auth_middleware
-from app.settings import Settings, load_app_settings, DB_STORE_DIR, LOG_STORE_DIR
+from app.settings import Settings, load_app_settings, DB_STORE_DIR, LOG_STORE_DIR, IMAGE_STORE_DIR
 from app.extensions import generate_tables, SessionLocal
 
 
@@ -77,12 +77,16 @@ def init_setting():
 
 def register_databases():
     generate_tables()
-    # create_all不会为已存在的表补建索引，这里显式补齐（幂等）
+    # create_all不会为已存在的表补建索引/列，这里显式补齐（幂等）
     from sqlalchemy import text
     from app.extensions import engine
     with engine.begin() as conn:
         conn.execute(text('CREATE INDEX IF NOT EXISTS ix_result_sno ON result (sno)'))
         conn.execute(text('CREATE INDEX IF NOT EXISTS ix_result_create_at ON result (create_at)'))
+        # 旧库补建 image_path 列（图像从库内 base64 迁移为落盘文件）
+        cols = [r[1] for r in conn.execute(text("SELECT * FROM pragma_table_info('result')")).fetchall()]
+        if 'image_path' not in cols:
+            conn.execute(text('ALTER TABLE result ADD COLUMN image_path VARCHAR(100)'))
     init_setting()
 
 
@@ -91,3 +95,5 @@ def init_dirs():
         os.makedirs(DB_STORE_DIR, exist_ok=True)
     if not os.path.exists(LOG_STORE_DIR):
         os.makedirs(LOG_STORE_DIR, exist_ok=True)
+    if not os.path.exists(IMAGE_STORE_DIR):
+        os.makedirs(IMAGE_STORE_DIR, exist_ok=True)

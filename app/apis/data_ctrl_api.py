@@ -11,9 +11,9 @@ from app.cores.money import getMoneyPages, deleteMoney, deleteAllMoney, searchMo
 router = APIRouter()
 
 
-@router.post('/search',status_code=200, description='搜索点钞记录')
+@router.post('/search',status_code=200, description='搜索点钞记录（服务端分页）')
 def search(data: SearchSchema, db: Session = Depends(get_rdbms)):
-    return searchMoney(data, db)
+    return searchMoney(data, data.skip, data.limit, db)
 
 
 @router.get('/pages', status_code=200, description='分页获取所有点钞记录')

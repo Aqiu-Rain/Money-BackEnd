@@ -8,6 +8,8 @@ USER_HOME = os.path.expanduser("~")
 STATIC_DIR = os.path.join(os.path.dirname(__file__), 'ui')
 DB_STORE_DIR = os.path.join(USER_HOME, 'AppData', 'Roaming', 'GraceTek', 'DB')
 LOG_STORE_DIR = os.path.join(USER_HOME, 'AppData', 'Roaming', 'GraceTek', 'Log')
+# 冠字号码图像落盘目录：图像不再存入数据库（避免库体积膨胀到 GB 级拖慢所有查询）
+IMAGE_STORE_DIR = os.path.join(USER_HOME, 'AppData', 'Roaming', 'GraceTek', 'Images')
 
 
 # 定义所有配置数据

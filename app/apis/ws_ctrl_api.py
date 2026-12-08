@@ -1,7 +1,6 @@
 # 导入系统库
 import asyncio
 import threading
-from queue import Empty
 
 # 导入第三方库
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, WebSocketException, Depends
@@ -26,11 +25,7 @@ async def websocket_endpoint(websocket: WebSocket, ws_manager: WebSocketManager 
         await ws_manager.connect(websocket)
 
         # 清空上次会话残留的数据，避免旧数据在新会话重复推送
-        while True:
-            try:
-                message_queue.get_nowait()
-            except Empty:
-                break
+        message_queue.clear()
 
         # 创建异步任务：接受串口数据并推送给前端 TODO:将该异步任务放置线程中去执行
         asyncio.create_task(send_serial_data(websocket))
@@ -52,8 +47,8 @@ async def send_serial_data(websocket: WebSocket):
         global total_count
         while True:
             try:
-                message = message_queue.get_nowait()
-            except Empty:
+                message = message_queue.popleft()
+            except IndexError:
                 await asyncio.sleep(0.01)
                 continue
 

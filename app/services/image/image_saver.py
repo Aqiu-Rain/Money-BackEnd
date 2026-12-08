@@ -1,5 +1,54 @@
 # 系统标准库
+import os
+import uuid
 import struct
+
+from app.settings import IMAGE_STORE_DIR
+
+
+def save_image_file(bmp_bytes: bytes) -> str:
+    """把完整 BMP 字节落盘到 IMAGE_STORE_DIR，返回文件名（不含目录）。"""
+    os.makedirs(IMAGE_STORE_DIR, exist_ok=True)
+    filename = uuid.uuid4().hex + '.bmp'
+    with open(os.path.join(IMAGE_STORE_DIR, filename), 'wb') as f:
+        f.write(bmp_bytes)
+    return filename
+
+
+def delete_image_file(filename: str) -> None:
+    """删除单张图像文件，不存在则忽略。"""
+    if not filename:
+        return
+    try:
+        os.remove(os.path.join(IMAGE_STORE_DIR, filename))
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+
+
+def clear_all_image_files() -> None:
+    """清空图像目录下所有 .bmp 文件（清空历史记录时调用）。"""
+    if not os.path.isdir(IMAGE_STORE_DIR):
+        return
+    for name in os.listdir(IMAGE_STORE_DIR):
+        if name.lower().endswith('.bmp'):
+            try:
+                os.remove(os.path.join(IMAGE_STORE_DIR, name))
+            except Exception:
+                pass
+
+
+def read_image_bytes(filename: str) -> bytes:
+    """读取图像文件原始字节（导出 Excel 时使用），不存在返回空字节。"""
+    if not filename:
+        return b''
+    path = os.path.join(IMAGE_STORE_DIR, filename)
+    try:
+        with open(path, 'rb') as f:
+            return f.read()
+    except Exception:
+        return b''
 
 
 def add_bmp_headers(pixel_data: bytes) -> bytes:

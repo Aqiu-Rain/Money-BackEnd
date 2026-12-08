@@ -1,11 +1,14 @@
-"""临时脚本：向数据库写入 200 条测试点钞记录，用于功能测试。"""
-import base64
+"""临时脚本：向数据库写入 200 条测试点钞记录，用于功能测试。
+
+图像按正式格式落盘到 IMAGE_STORE_DIR，数据库只存 image_path。
+"""
 import random
 from datetime import datetime, timedelta
 
-from app.extensions import SessionLocal, generate_tables
+from app import create_app
+from app.extensions import SessionLocal
 from app.models import Result
-from app.services.image.image_saver import add_bmp_headers
+from app.services.image.image_saver import add_bmp_headers, save_image_file
 
 COUNT = 200
 MACHINE_NUMBER = "GRACETEK-M001"
@@ -23,15 +26,15 @@ def make_sno() -> str:
     return "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789", k=10))
 
 
-def make_image() -> str:
-    """96x16 灰度图补 BMP 头后转 base64，与真实数据的存储格式一致"""
+def make_image_file() -> str:
+    """96x16 灰度图补 BMP 头后落盘，返回文件名（数据库只存文件名）"""
     pixels = bytes(random.getrandbits(8) for _ in range(96 * 16))
-    return base64.b64encode(add_bmp_headers(pixels)).decode()
+    return save_image_file(add_bmp_headers(pixels))
 
 
 def main():
     random.seed(42)
-    generate_tables()
+    create_app()  # 建表 / 补列 / 建目录
 
     db = SessionLocal()
     try:
@@ -57,7 +60,8 @@ def main():
                 sno=sno,
                 machine_number=MACHINE_NUMBER,
                 reserve1="0",
-                image_data=make_image(),
+                image_data=None,
+                image_path=make_image_file(),
                 currency_name=name,
                 calc_time=ts,
                 create_at=ts,
