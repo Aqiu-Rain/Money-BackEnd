@@ -28,7 +28,8 @@ class Settings:
     class CORS_MIDDLEWARE:
         ALLOW_METHODS: List[str] = ["*"]
         ALLOW_HEADERS: List[str] = ["*"]
-        ALLOW_ORIGINS: List[str] = ["*", ""]
+        # 生产环境前后端同源无需CORS，仅放行前端dev server用于联调，不再使用"*"
+        ALLOW_ORIGINS: List[str] = ["http://127.0.0.1:8001", "http://localhost:8001"]
         ALLOW_CREDENTIALS: bool = True
 
     class LOGGING:

@@ -15,9 +15,12 @@ engine = create_engine(config.DB.DATABASE_URL)
 SessionLocal = sessionmaker(autoflush=config.DB.AUTO_FLASH, bind=engine)
 Base = declarative_base()
 
+# websocket manager单例：所有连接共享，确保同时只有一个活跃连接
+_ws_manager = WebSocketManager()
+
 # 获取websocket manager实例
 def get_ws_manager():
-    return WebSocketManager()
+    return _ws_manager
         
 
 

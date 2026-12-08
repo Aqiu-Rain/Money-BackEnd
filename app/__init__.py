@@ -77,6 +77,12 @@ def init_setting():
 
 def register_databases():
     generate_tables()
+    # create_all不会为已存在的表补建索引，这里显式补齐（幂等）
+    from sqlalchemy import text
+    from app.extensions import engine
+    with engine.begin() as conn:
+        conn.execute(text('CREATE INDEX IF NOT EXISTS ix_result_sno ON result (sno)'))
+        conn.execute(text('CREATE INDEX IF NOT EXISTS ix_result_create_at ON result (create_at)'))
     init_setting()
 
 

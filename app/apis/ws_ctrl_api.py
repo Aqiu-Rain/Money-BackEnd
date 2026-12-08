@@ -1,7 +1,7 @@
 # 导入系统库
 import asyncio
-import json
 import threading
+from queue import Empty
 
 # 导入第三方库
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, WebSocketException, Depends
@@ -22,8 +22,15 @@ total_count = 0
 async def websocket_endpoint(websocket: WebSocket, ws_manager: WebSocketManager = Depends(get_ws_manager), db: Session = Depends(get_rdbms)):
     try:
         logger.info(f"ready to connect websocket: {websocket}")
-        # 建立连接
+        # 建立连接（单例管理器会自动替换旧连接）
         await ws_manager.connect(websocket)
+
+        # 清空上次会话残留的数据，避免旧数据在新会话重复推送
+        while True:
+            try:
+                message_queue.get_nowait()
+            except Empty:
+                break
 
         # 创建异步任务：接受串口数据并推送给前端 TODO:将该异步任务放置线程中去执行
         asyncio.create_task(send_serial_data(websocket))
@@ -34,7 +41,8 @@ async def websocket_endpoint(websocket: WebSocket, ws_manager: WebSocketManager 
         logger.error(f"websocket error: {str(e)}, websocket: {websocket}")
     finally:
         logger.info(f"ready to disconnect websocket: {websocket}")
-        await ws_manager.disconnect()
+        # 只关闭自己，避免误关已建立的新连接
+        await ws_manager.disconnect(websocket)
 
 
 # 定义task： 接受串口数据并推送给前端
@@ -43,17 +51,16 @@ async def send_serial_data(websocket: WebSocket):
         logger.debug("entry send serial data")
         global total_count
         while True:
-            if not message_queue.empty():
-                # 打印队列长度
-                logger.debug(f"queue length: {message_queue.qsize()}")
-                message = message_queue.get()
-                # 推送给前端
-                await websocket.send_json(message)
-                total_count += 1
-                logger.info(f"send serial data to front: {total_count}")
-                # logger.debug(f"send serial data to front: {message}")
-                # 等待0.1秒
-            await asyncio.sleep(0.01)
+            try:
+                message = message_queue.get_nowait()
+            except Empty:
+                await asyncio.sleep(0.01)
+                continue
+
+            # 推送给前端
+            await websocket.send_json(message)
+            total_count += 1
+            logger.info(f"send serial data to front: {total_count}")
     except WebSocketDisconnect as e:
         logger.warning("websocket has disconnected!")
         return
@@ -66,10 +73,11 @@ async def send_serial_data(websocket: WebSocket):
 
 # 定义task：处理前端请求
 async def handle_client_request(websocket: WebSocket, db: Session):
+    # 创建串口控制器
+    serial_ctrl = SerialController(db)
+    recv_thread = None
     try:
         logger.debug("entry handle client request")
-        # 创建串口控制器
-        serial_ctrl = SerialController(db)
         message = ""
 
         while True:
@@ -90,6 +98,16 @@ async def handle_client_request(websocket: WebSocket, db: Session):
             # 处理前端start请求
             if cmd["cmd"] == "start":
                 logger.info("handle front request: start")
+
+                # 接收线程仍在运行时忽略重复start，避免启动多个接收线程
+                if recv_thread is not None and recv_thread.is_alive():
+                    message = {
+                        "type": "notification",
+                        "data": "serial already started"
+                    }
+                    await websocket.send_json(message)
+                    continue
+
                 serial_ctrl.set_serial_param(cmd["param"])
                 if not serial_ctrl.open_connection():
                     message = {
@@ -107,7 +125,7 @@ async def handle_client_request(websocket: WebSocket, db: Session):
                 }
                 await websocket.send_json(message)
                 logger.info("handle front request: start successfully")
-                
+
             # 处理前端stop请求
             elif cmd["cmd"] == "stop":
                 logger.info("handle front request: stop")
@@ -147,3 +165,6 @@ async def handle_client_request(websocket: WebSocket, db: Session):
         serial_ctrl.close_connection()
         logger.error(f"run time error: {str(e)}")
         return
+    finally:
+        # 任何退出路径都确保串口关闭、接收线程退出
+        serial_ctrl.close_connection()

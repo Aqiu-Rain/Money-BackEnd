@@ -11,7 +11,8 @@ from app.utils.excel_service import export_to_excel
 
 
 def getMoneyPages(skip: int, limit: int, db: Session):
-    data = db.query(Result).offset(skip).limit(limit).all()
+    # 固定按id倒序，避免新记录写入时offset分页出现重复或漏行
+    data = db.query(Result).order_by(Result.id.desc()).offset(skip).limit(limit).all()
     count = db.query(Result).count()
 
     return {"data": data, "total": count}
@@ -35,9 +36,9 @@ def searchMoney(data: SearchSchema, db: Session):
         # 查找Result.sno包含data.q 的所有结果
 
         if data.code == "all":
-            items = db.query(Result).filter(Result.sno.like(f'%{data.q}%')).all()
+            items = db.query(Result).filter(Result.sno.like(f'%{data.q}%')).order_by(Result.id.desc()).all()
         else:
-            items = db.query(Result).filter(Result.sno.like(f'%{data.q}%'), Result.tf_flag==data.code).all()
+            items = db.query(Result).filter(Result.sno.like(f'%{data.q}%'), Result.tf_flag==data.code).order_by(Result.id.desc()).all()
 
         pdf_data = [
             {

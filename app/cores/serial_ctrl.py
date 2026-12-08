@@ -1,189 +1,171 @@
 # 导入系统库
-from loguru import logger
-import json
+import base64
 import struct
-from dataclasses import asdict
-import os
-import sys
 import re
+from queue import Queue
 from datetime import datetime
 
 # 导入第三方库
-from multiprocessing import Queue
+import serial
+from loguru import logger
 from sqlalchemy.orm import Session
 
 # 导入自定义库
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from app.services.serial.serial_communication import SerialCommunication
 from app.services.serial.serial_model import SerialParameters
 from app.cores.banknote_model import BanknoteInfo, TImageSNo
-from app.services.image.image_saver import ImageSaverService, add_bmp_headers
-from app.services.file.file_opt import read_serial_data_from_file, save_to_file
+from app.services.image.image_saver import add_bmp_headers
 from app.models import Result
-from app.utils.common import convert_to_datetime
 
 # 定义全局变量
+# 线程间队列：串口接收线程生产，websocket推送协程消费
 message_queue = Queue()
-# 定义常量
+
+# 定义常量（帧结构：包头4 + 长度2 + 模式标志2 + 纸币信息1644 + 结束标志4）
+HEADER = b'\xAE\xAE\xAE\xAE'
+END_FLAG = b'\xBE\xBE\xBE\xBE'
 MSG_LENGTH = 1650
+FRAME_LENGTH = 4 + 2 + MSG_LENGTH
 
 recv_data_count = 0
 push_data_count = 0
 save_data_count = 0
+
 
 # 定义串口控制器类
 class SerialController:
     '''
     功能：
         1. 设置串口参数
-        2. 打开串口
-        3. 接受数据并推送给前端
-            1. 数据解包
-        4. 将数据存入数据库
+        2. 打开/关闭串口（可随时停止接收线程）
+        3. 接收数据：缓冲+滑动帧同步，拆包/粘包/噪声均不会导致丢帧或错位
+        4. 先入库再推送，入库失败回滚，避免后续记录连续失败
     '''
     def __init__(self, db: Session, data_source: str = 'real'):
         self.db = db
         self.serial_communication = SerialCommunication()
-        self.image_opt = ImageSaverService()
-        self.database = None
-        self.data_source = data_source # real代表数据是真实数据，test代表数据是从文件中读取的测试数据
-        # 初始化数据
-        self.msg_length = 0
-        self.message = {}
+        self.data_source = data_source  # real代表真实数据，test代表从文件读取的测试数据
         self.money_info = None
+        self.message = {}
+        self._running = False
+        self._buffer = bytearray()
 
     # 设置串口参数
     def set_serial_param(self, serial_param: dict):
-        '''
-        serial_param: json类型
-        '''
-        # 解析json为字典
-        param_dict = serial_param
-        
-        # 实例参数模型
-        self.serial_communication.set_serial_parm(SerialParameters(**param_dict))
+        self.serial_communication.set_serial_parm(SerialParameters(**serial_param))
 
     # 打开串口
     def open_connection(self) -> bool:
         logger.debug("open connection")
-        if not self.serial_communication.is_connected():
-            return self.serial_communication.open_connection()
-        
+        # 已连接时视为成功，避免重复start被误报为连接失败
+        if self.serial_communication.is_connected():
+            return True
+        return self.serial_communication.open_connection()
+
     # 关闭串口
     def close_connection(self):
+        # 先清除运行标志，接收线程在下一次读超时后退出
+        self._running = False
         if self.serial_communication.is_connected():
             self.serial_communication.close_connection()
-        
+
     # 数据接收及入库
     def recv_and_save_data(self):
         logger.info("start recv and save data")
-        global recv_data_count, push_data_count, save_data_count
+        self._running = True
+        self._buffer.clear()
         try:
-            while True:
-                if not self.serial_communication:
-                    logger.warning("serial communication object is None")
-                    break
-                
-                # 接收数据
-                if not self.recv_data():
-                    logger.warning(f"recv data failed: data is not correct")
-                    continue
-                else:
-                    recv_data_count += 1
-                    logger.info(f"recv data count: {recv_data_count}")
+            while self._running:
+                # 有数据立即返回，无数据按配置超时等待，保证循环可退出
+                chunk = self.serial_communication.read_chunk()
+                if chunk:
+                    self._buffer.extend(chunk)
 
-                # 推送数据
-                if not self.push_data():
-                    logger.warning(f"push data failed: data is not correct")
-                    continue
-                else:
-                    push_data_count += 1
-                    logger.info(f"push data count: {push_data_count}")
-
-                # 数据入库
-                if not self.save_data():
-                    logger.warning(f"save data failed: data is not correct")
-                    logger.warning(f"data is {self.message}")
-                    continue
-                else:
-                    save_data_count += 1
-                    logger.info(f"save data count: {save_data_count}")
-
+                for body in self._extract_frames():
+                    self._handle_frame(body)
+        except serial.SerialException as e:
+            # 主动stop会关闭串口引发异常，属于正常退出，不再推送错误
+            if self._running:
+                msg = f"serial read failed: {str(e)}"
+                logger.error(msg)
+                self.push_error(msg, "error")
         except Exception as e:
             msg = f"recv data failed: {str(e)}"
             logger.error(msg)
             self.push_error(msg, "error")
-            self.close_connection()
+        finally:
+            self._running = False
+            if self.serial_communication.is_connected():
+                self.serial_communication.close_connection()
+            logger.info("recv and save data stopped")
+
+    # 从缓冲区提取完整帧体（生成器）
+    def _extract_frames(self):
+        '''滑动查找包头，校验失败仅跳过一个字节重新对齐。
+        拆包时等待后续数据，粘包时逐帧提取，绝不清空缓冲区，因此不会丢帧。'''
+        while True:
+            idx = self._buffer.find(HEADER)
+            if idx < 0:
+                # 没有完整包头：仅保留末尾可能属于半个包头的3字节，其余为噪声
+                if len(self._buffer) > 3:
+                    del self._buffer[:-3]
+                return
+
+            if idx > 0:
+                # 丢弃包头前的噪声字节
+                logger.debug(f"skip {idx} noise bytes before header")
+                del self._buffer[:idx]
+
+            if len(self._buffer) < FRAME_LENGTH:
+                # 帧不完整，等待后续数据
+                return
+
+            msg_length = struct.unpack('<H', self._buffer[4:6])[0]
+            frame = bytes(self._buffer[:FRAME_LENGTH])
+            if msg_length != MSG_LENGTH or frame[-4:] != END_FLAG:
+                # 假包头或帧损坏：跳过一个字节重新同步，后续数据全部保留
+                logger.warning(f"invalid frame(length={msg_length}), resync")
+                del self._buffer[0]
+                continue
+
+            del self._buffer[:FRAME_LENGTH]
+            yield frame[6:]
+
+    # 处理一个完整帧体：解析 -> 构造消息 -> 入库 -> 推送
+    def _handle_frame(self, body: bytes):
+        global recv_data_count, push_data_count, save_data_count
+
+        if not self.parse_money_data(body):
+            return
+        recv_data_count += 1
+        logger.info(f"recv data count: {recv_data_count}")
+
+        if not self.push_data():
             return
 
-    # 接收数据
-    def recv_data(self) -> bool:
-        # 接受包头
-        while not self.recv_header():
-            pass
+        # 先入库再推送，避免出现"界面有记录、历史查不到"
+        if not self.save_data():
+            return
+        save_data_count += 1
+        logger.info(f"save data count: {save_data_count}")
 
-        # 接受数据长度
-        if not self.recv_data_length():
-            logger.warning("recv data length failed: data length is not correct")
-            return False
-
-        # 接收核心数据（包含模式+纸币信息+包尾）
-        if not self.recv_money_data():
-            logger.warning("recv core data failed: core data is not correct")
-            return False
-
-        return True
-
-            
-    # 接收包头
-    def recv_header(self) -> bool:
-        data = self.serial_communication.receive_data(4)
-        if data is None:
-            return False
-        
-        if data == b'\xAE\xAE\xAE\xAE':
-            return True
-        else:
-            msg = f"recv header failed: header is not correct {data}"
-            logger.warning(msg)
-            self.push_error(msg)
-            self.serial_communication.clean_data()
-            return False
-
-    # 接收数据长度
-    def recv_data_length(self) -> bool:
-        data = self.serial_communication.receive_data(2)
-        if data is None:
-            return False
-
-        # 解析消息长度（2字节）
-        self.msg_length = struct.unpack('<H', data)[0]
-        if self.msg_length == MSG_LENGTH:
-            return True
-        else:
-            msg = f"recv data length failed: data length is not correct {self.msg_length}"
-            logger.warning(msg)
-            self.push_error(msg)
-            return False
-
-    # 接收纸币数据
-    def recv_money_data(self) -> bool:
         try:
-            data = self.serial_communication.receive_data(self.msg_length)
-            if data is None:
-                return False
+            message_queue.put_nowait(self.message)
+            push_data_count += 1
+            logger.info(f"push data count: {push_data_count}")
+        except Exception as e:
+            logger.error(f"push data failed: {str(e)}")
 
-            # 解析模式标志（2字节0X0001）
-            mode_flag = struct.unpack('<H', data[:2])[0]
+    # 解析纸币数据（body=模式标志2+纸币信息1644+结束标志4）
+    def parse_money_data(self, body: bytes) -> bool:
+        try:
+            mode_flag = struct.unpack('<H', body[:2])[0]
             if mode_flag != 0x0001:
-                msg = f"recv mode flag failed: mode flag is not correct {mode_flag}"
-                logger.warning(msg)
-                self.push_error(msg)
+                logger.warning(f"mode flag is not correct: {mode_flag}")
                 return False
 
-            # 解析纸币信息（1644字节）
-            money_data = data[2:-4]
-            fmt = '<HHHIH4HHHH12H24HH4H1536s'  # 总长度=2+2+2+4+2+8+2+2+2+24+48+2+8+1536=1644
+            money_data = body[2:-4]
+            fmt = '<HHHIH4HHHH12H24HH4H1536s'  # 总长度1644
             fields = struct.unpack(fmt, money_data)
             self.money_info = BanknoteInfo(
                 date=fields[0],
@@ -197,109 +179,90 @@ class SerialController:
                 char_num=fields[11],
                 sno=list(fields[12:24]),
                 machine_number=list(fields[24:48]),
-                reserve1=fields[48],  # 调整索引
+                reserve1=fields[48],
                 image_sno=TImageSNo(
                     undefine=list(fields[49:53]),
                     sno=fields[53]
                 )
             )
-
-            # 解析结束标志（4字节0XBE）
-            end_flag = data[-4:]
-            if end_flag != b'\xBE\xBE\xBE\xBE':
-                msg = f"recv end flag failed: end flag is not correct {end_flag}"
-                logger.warning(msg)
-                self.push_error(msg)
-                return False
-        except struct.error as e:
-            msg = f"parse money data failed: {str(e)}"
-            logger.error(msg)
-            self.push_error(msg)
+            return True
+        except (struct.error, ValueError) as e:
+            # 单帧解析失败只丢弃该帧，不影响后续接收
+            logger.error(f"parse money data failed: {str(e)}")
             return False
 
-        return True
-
-
-    # 推送数据
+    # 构造推送消息
     def push_data(self) -> bool:
-        # 只保留字母和数字，其余字符用空格代替
-        sno_temp = ''.join(chr(c) for c in self.money_info.sno)
-        sno_temp = re.sub(r'[^a-zA-Z0-9]', ' ', sno_temp)
-        # 构造消息
-        self.message = {
-            "type": "serial_data",
-            "data": {
-                'date': f"{self.money_info.parsed_date}",
-                'time': f"{self.money_info.parsed_time}",
-                "tf_flag": f"{self.money_info.tf_flag}",
-                'valuta': f"{self.money_info.valuta}",
-                "fsn_count": f"{self.money_info.fsn_count}",
-                'money_flag': self.money_info.currency_code,
-                "ver": f"{self.money_info.ver}",
-                "undefine": f"{self.money_info.undefine}",
-                "char_num": f"{self.money_info.char_num}",
-                "sno": sno_temp,
-                "machine_number": ''.join(chr(c) for c in self.money_info.machine_number),
-                "reserve1": f"{self.money_info.reserve1}",
-                'image_data': self.image_opt.bmp_to_jpeg(add_bmp_headers(self.money_info.image_sno.sno)),
-                'currency_name': self.money_info.parsed_currency,
-                'create_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            }
-        }
-
-        # 将数据保存为图片
-        # self.image_opt.save_base64_image(self.message['image_data'])
-
-        # 存入队列
         try:
-            message_queue.put(self.message)
-        except Exception as e:
-            msg = f"push data failed: {str(e)}"
-            logger.error(msg)
-            self.push_error(msg)
-            return False
-        return True
+            # 只保留字母和数字，其余字符用空格代替
+            sno_temp = ''.join(chr(c) for c in self.money_info.sno)
+            sno_temp = re.sub(r'[^a-zA-Z0-9]', ' ', sno_temp)
+            # 原始像素补BMP头后直接base64，与前端data:image/bmp一致，无需再经PIL转码
+            image_data = base64.b64encode(add_bmp_headers(self.money_info.image_sno.sno)).decode()
 
+            self.message = {
+                "type": "serial_data",
+                "data": {
+                    'date': f"{self.money_info.parsed_date}",
+                    'time': f"{self.money_info.parsed_time}",
+                    "tf_flag": f"{self.money_info.tf_flag}",
+                    'valuta': f"{self.money_info.valuta}",
+                    "fsn_count": f"{self.money_info.fsn_count}",
+                    'money_flag': self.money_info.currency_code,
+                    "ver": f"{self.money_info.ver}",
+                    "undefine": f"{self.money_info.undefine}",
+                    "char_num": f"{self.money_info.char_num}",
+                    "sno": sno_temp,
+                    "machine_number": ''.join(chr(c) for c in self.money_info.machine_number),
+                    "reserve1": f"{self.money_info.reserve1}",
+                    'image_data': image_data,
+                    'currency_name': self.money_info.parsed_currency,
+                    'create_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                }
+            }
+            return True
+        except Exception as e:
+            logger.error(f"build message failed: {str(e)}")
+            return False
 
     # 数据入库
     def save_data(self) -> bool:
         try:
-            # 数据入库（需要数据库实现）
             item_data = Result(
-                date = self.message['data']['date'],
-                time = self.message['data']['time'],
-                tf_flag = self.message['data']["tf_flag"],
-                valuta = self.message['data']['valuta'],
-                fsn_count = self.message['data']["fsn_count"],
-                money_flag = self.message['data']['money_flag'],
-                ver = self.message['data']["ver"],
-                undefine = self.message['data']["undefine"],
-                char_num = self.message['data']["char_num"],
-                sno = self.message['data']["sno"],
-                machine_number = self.message['data']["machine_number"],
-                reserve1 = self.message['data']["reserve1"],
-                image_data = self.message['data']['image_data'],
-                currency_name = self.message['data']['currency_name'],
+                date=self.message['data']['date'],
+                time=self.message['data']['time'],
+                tf_flag=self.message['data']["tf_flag"],
+                valuta=self.message['data']['valuta'],
+                fsn_count=self.message['data']["fsn_count"],
+                money_flag=self.message['data']['money_flag'],
+                ver=self.message['data']["ver"],
+                undefine=self.message['data']["undefine"],
+                char_num=self.message['data']["char_num"],
+                sno=self.message['data']["sno"],
+                machine_number=self.message['data']["machine_number"],
+                reserve1=self.message['data']["reserve1"],
+                image_data=self.message['data']['image_data'],
+                currency_name=self.message['data']['currency_name'],
             )
             self.db.add(item_data)
             self.db.commit()
-            self.db.close()
+            return True
         except Exception as e:
+            # 必须回滚：否则Session进入pending-rollback状态，后续所有记录都会入库失败
+            try:
+                self.db.rollback()
+            except Exception:
+                pass
             error_msg = f"save data failed: {str(e)}"
             logger.error(error_msg)
             self.push_error(error_msg)
             return False
-        return True
 
     # 推送错误提示信息
     def push_error(self, msg: str, type: str = "warning"):
-        message = {
-            "type": type,
-            "data": msg
-        }
         try:
-            message_queue.put(message)
+            message_queue.put_nowait({"type": type, "data": msg})
+            return True
         except Exception as e:
             logger.error(f"push error failed: {str(e)}")
             return False
-        return True

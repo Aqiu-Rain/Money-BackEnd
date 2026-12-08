@@ -85,10 +85,9 @@ def export_to_excel(data, file_name):
         adjusted_width = (max_length + 2)
         ws.column_dimensions[col_letter].width = adjusted_width
     
-    # 保存文件
-    user = getpass.getuser()
+    # 保存文件（使用用户主目录拼接，避免直接写死C:/Users/{user}）
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    desktop_path = os.path.join(f"C:/Users/{user}/Desktop", 'GraceTek')
+    desktop_path = os.path.join(os.path.expanduser('~'), 'Desktop', 'GraceTek')
     os.makedirs(desktop_path, exist_ok=True)
     
     file_path = os.path.join(desktop_path, f'report_{timestamp}.xlsx')
