@@ -120,19 +120,31 @@ class SerialController:
     def recv_data(self) -> bool:
         # 接受包头
         while not self.recv_header():
+            # recv_header 失败时已清空缓冲，这里直接循环等待下一个合法包头
             pass
 
         # 接受数据长度
         if not self.recv_data_length():
-            logger.warning("recv data length failed: data length is not correct")
+            logger.warning("recv data length failed: data length is not correct, resync")
+            self.resync()
             return False
 
         # 接收核心数据（包含模式+纸币信息+包尾）
         if not self.recv_money_data():
-            logger.warning("recv core data failed: core data is not correct")
+            logger.warning("recv core data failed: core data is not correct, resync")
+            self.resync()
             return False
 
+        logger.info(f"recv frame ok, sno parsed")
         return True
+
+    # 帧失步恢复：清空串口硬件接收缓冲，让下一循环重新对齐包头
+    def resync(self):
+        try:
+            flushed = self.serial_communication.clean_data()
+            logger.warning(f"frame desync, flushed serial buffer: {len(flushed) if flushed else 0} bytes")
+        except Exception as e:
+            logger.error(f"resync clean_data failed: {str(e)}")
 
             
     # 接收包头
@@ -144,7 +156,7 @@ class SerialController:
         if data == b'\xAE\xAE\xAE\xAE':
             return True
         else:
-            msg = f"recv header failed: header is not correct {data}"
+            msg = f"recv header failed: header is not correct {data.hex() if data else None}"
             logger.warning(msg)
             self.push_error(msg)
             self.serial_communication.clean_data()
@@ -207,7 +219,7 @@ class SerialController:
             # 解析结束标志（4字节0XBE）
             end_flag = data[-4:]
             if end_flag != b'\xBE\xBE\xBE\xBE':
-                msg = f"recv end flag failed: end flag is not correct {end_flag}"
+                msg = f"recv end flag failed: end flag is not correct {end_flag.hex()}"
                 logger.warning(msg)
                 self.push_error(msg)
                 return False
@@ -284,6 +296,7 @@ class SerialController:
             self.db.add(item_data)
             self.db.commit()
             self.db.close()
+            logger.info(f"db save ok, sno={self.message['data']['sno'][:8]}")
         except Exception as e:
             error_msg = f"save data failed: {str(e)}"
             logger.error(error_msg)

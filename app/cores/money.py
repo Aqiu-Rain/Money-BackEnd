@@ -1,7 +1,7 @@
 from datetime import datetime
 from loguru import logger
 
-from sqlalchemy import func, and_
+from sqlalchemy import func, and_, text
 from sqlalchemy.orm import Session
 
 from app.models import Result
@@ -113,11 +113,24 @@ def searchMoney(data: SearchSchema, db: Session):
 
 
 def deleteAllMoney(db: Session):
+    # 1. 统计当前条数
+    deleted_count = db.query(Result).count()
+
+    # 2. 删除全部点钞记录（config 表不动）
     db.query(Result).delete()
-
     db.commit()
+    logger.info(f"deleted {deleted_count} money records from database")
 
-    return {'detail': '删除成功'}
+    # 3. VACUUM 回收磁盘空间（SQLite 物理缩小文件）
+    try:
+        from app.extensions import engine
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(text("VACUUM"))
+        logger.info("SQLite VACUUM completed, disk space reclaimed")
+    except Exception as e:
+        logger.warning(f"VACUUM failed (non-critical): {e}")
+
+    return {'detail': '清理成功', 'deleted_count': deleted_count}
 
 
 def exportMoney(data: SearchSchema, db: Session):

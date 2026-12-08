@@ -21,14 +21,14 @@ def pages(skip: int = Query(0, ge=0), limit: int = Query(10, gt=0), db: Session 
     return getMoneyPages(skip, limit, db)
 
 
+@router.delete('/delete/all', status_code=200, description='删除所有点钞记录')
+def delete_all_money(db: Session = Depends(get_rdbms)):
+    return deleteAllMoney(db)
+
+
 @router.delete('/delete/{id}', status_code=200, description='删除点钞记录')
 def delete_money(id: int, db: Session = Depends(get_rdbms)):
     return deleteMoney(id, db)
-
-
-@router.delete('/delete/all', status_code=200, description='删除所有点钞记录')
-def delete_money(db: Session = Depends(get_rdbms)):
-    return deleteAllMoney(db)
 
 
 @router.post('/export', status_code=200, description='导出搜索出的点钞记录')
