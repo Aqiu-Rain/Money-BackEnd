@@ -5,3 +5,5 @@ dist
 *.vscode
 ui
 .venv
+app/ui/
+__pycache__/
