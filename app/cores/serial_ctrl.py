@@ -238,16 +238,9 @@ class SerialController:
             logger.error(f"build message failed: {str(e)}")
             return False
 
-    # 数据入库（图像落盘，数据库只存文件名；单条立即 commit）
+    # 数据入库（图像 base64 直接存数据库；单条立即 commit）
     def save_data(self) -> bool:
         try:
-            # 图像写文件，失败不阻塞主流程（image_path 留空，历史页该条无图）
-            image_path = None
-            try:
-                image_path = save_image_file(self._bmp_bytes)
-            except Exception as e:
-                logger.error(f"save image file failed: {str(e)}")
-
             item_data = Result(
                 date=self.message['data']['date'],
                 time=self.message['data']['time'],
@@ -261,13 +254,13 @@ class SerialController:
                 sno=self.message['data']["sno"],
                 machine_number=self.message['data']["machine_number"],
                 reserve1=self.message['data']["reserve1"],
-                image_data=None,
-                image_path=image_path,
+                image_data=self.message['data']['image_data'],
+                image_path=None,
                 currency_name=self.message['data']['currency_name'],
             )
             self.db.add(item_data)
             self.db.commit()
-            logger.info(f"db commit ok, sno={self.message['data']['sno'][:8]}")
+            logger.info(f"db commit ok, sno={self.message['data']['sno']}")
             return True
         except Exception as e:
             # 必须回滚：否则Session进入pending-rollback状态，后续所有记录都会入库失败
